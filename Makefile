@@ -7,7 +7,7 @@
 
 .DEFAULT_GOAL := help
 
-.PHONY: help install build migrate-schema migrate-indexes migrate-data smoke test coverage mutation typecheck lint lint-fix format format-check
+.PHONY: help install build migrate-schema migrate-indexes migrate-data seed smoke test coverage mutation typecheck lint lint-fix format format-check
 
 help:
 	@echo Task Tracker API - доступні цілі:
@@ -16,6 +16,7 @@ help:
 	@echo   make migrate-schema - застосувати DDL-міграції схеми (як entrypoint.sh у контейнері)
 	@echo   make migrate-indexes - створити індекси окремим кроком (ніколи на старті)
 	@echo   make migrate-data  - оновити дані окремим кроком (backfill, поза стартом)
+	@echo   make seed          - наповнити БД демо-даними (окремо від міграцій і старту)
 	@echo   make smoke         - мінімальний smoke-тест (npm run smoke)
 	@echo   make test          - усі рівні тестів: unit, integration, e2e
 	@echo   make coverage      - звіт покриття гілок (Node coverage)
@@ -45,6 +46,10 @@ migrate-indexes:
 ## Оновити дані окремим кроком (backfill, поза startup-шляхом)
 migrate-data:
 	npm run migrate:data
+
+## Наповнити БД демо-даними (окремий скрипт, не викликається ні з міграцій, ні зі старту)
+seed:
+	npm run db:seed
 
 ## Прогнати мінімальний smoke-тест (GET /health через app.inject)
 smoke:

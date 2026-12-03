@@ -12,9 +12,10 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 
 import { loadConfig } from '../config/env.js';
+import { isEntryPoint } from './cli-entry.js';
 import { sql, type Sql } from './sql.js';
 import { withTransaction } from './transaction.js';
 
@@ -134,12 +135,6 @@ const runMigration = (kind: MigrationKind): void => {
   process.stdout.write(`migrate:${kind} (${dbPath}) → ${result}\n`);
 };
 
-/** `tsx src/db/migrate.ts …` і `node dist/db/migrate.js …`; імпорт із застосунку побічних ефектів не має. */
-const isEntryPoint = (): boolean => {
-  const entry = process.argv[1];
-  return entry !== undefined && import.meta.url === pathToFileURL(entry).href;
-};
-
-if (isEntryPoint()) {
+if (isEntryPoint(import.meta.url)) {
   runMigration(parseKind(process.argv[2]));
 }
