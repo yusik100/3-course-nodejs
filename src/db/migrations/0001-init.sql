@@ -1,6 +1,8 @@
--- Схема БД Task Tracker API (spec-02, §3; діаграма — docs/er-diagram.md).
--- Застосовується ідемпотентно на старті (`CREATE TABLE IF NOT EXISTS`), без міграційного фреймворку.
--- Читається з `src/db/client.ts` (у збірці копіюється в `dist/db/schema.sql`).
+-- 0001-init: базова схема Task Tracker API (spec-02, §3; діаграма — docs/er-diagram.md).
+--
+-- Базлайн версійованого раннера (spec-04, §7; ADR-0005): той самий DDL, що був у schema.sql.
+-- `IF NOT EXISTS` лишено свідомо — щоб БД, яка жила до переходу на міграції (таблиці є, `schema_migrations` немає),
+-- накотилася без помилок. Індекси тут НЕ створюються: вони в просторі `index/` (migrate:indexes).
 
 CREATE TABLE IF NOT EXISTS users (
   id            INTEGER PRIMARY KEY,
@@ -44,7 +46,3 @@ CREATE TABLE IF NOT EXISTS idempotency_keys (
   created_at    TEXT NOT NULL,
   PRIMARY KEY (key, user_id)
 );
-
-CREATE INDEX IF NOT EXISTS idx_tickets_status ON tickets (status);
-CREATE INDEX IF NOT EXISTS idx_tickets_assignee ON tickets (assignee_id);
-CREATE INDEX IF NOT EXISTS idx_ticket_comments_ticket ON ticket_comments (ticket_id);
