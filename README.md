@@ -170,6 +170,18 @@ curl -s localhost:3000/version  # {"sha":"<коміт>"}
 `autoDeployTrigger: 'off'` — деплой запускає GitHub Actions після зеленого CI, а Render не деплоїть по пушу.
 Persistent disk не використовується, тому БД на стейджі ефемерна (див. ADR-0004).
 
+### CI/CD
+
+- **`CI`** ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) — на `pull_request` і `push` у `main`: `npm ci`,
+  `npm run format:check`, `lint`, `typecheck`, `build`, `npm test` (unit + integration + e2e) і `commitlint` на
+  діапазоні комітів PR (`base.sha..head.sha`). Job `ci` — обов'язковий status check у ruleset на `main`, тому мердж
+  без зеленого прогону неможливий, а прямі пуші в `main` заборонені.
+- **`Deploy`** ([`.github/workflows/deploy.yml`](.github/workflows/deploy.yml)) — після успішного `CI` на `main`
+  викликає секретний Render deploy hook (`RENDER_DEPLOY_HOOK_URL` у Secrets) і чекає, доки стейдж почне віддавати
+  SHA цього коміта через `GET /version`. Ні SSH, ні доступів до БД у CI немає.
+- **Повідомлення комітів** — Conventional Commits ([`commitlint.config.js`](commitlint.config.js)); локально їх
+  перевіряє хук `.husky/commit-msg`, тому неможливо закомітити те, що потім упаде в CI.
+
 ### Швидкий сценарій через curl
 
 ```bash

@@ -42,6 +42,8 @@
     "sql-template-tag": "^5.2.1"
   },
   "devDependencies": {
+    "@commitlint/cli": "^21.3.0",
+    "@commitlint/config-conventional": "^21.3.0",
     "@eslint/js": "^10.0.1",
     "@stryker-mutator/core": "^10.1.1",
     "@types/node": "^24.0.0",
