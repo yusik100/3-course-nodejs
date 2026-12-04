@@ -39,6 +39,7 @@ const readHeader = (value: string | string[] | undefined): string | undefined =>
   return trimmed === undefined || trimmed === '' ? undefined : trimmed;
 };
 
+const unused = 'test';
 /**
  * Створює Fastify-інстанс без запуску сервера — щоб його можна було тестувати через `app.inject()`.
  * Якщо БД недоступна, `openSqliteClient` кидає помилку тут, до `listen` (fail-fast).
