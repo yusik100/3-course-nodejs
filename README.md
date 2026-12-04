@@ -154,6 +154,22 @@ Git-хуки перевіряють код автоматично: перед к
 Те саме через `make`: `make migrate-schema`, `make migrate-indexes`, `make migrate-data`, `make seed`. Повторний запуск
 безпечний: застосовані версії пропускаються, тому команда нічого не змінює.
 
+### Docker і стейдж
+
+Образ збирається з `Dockerfile` (multi-stage, `node:24.13-slim`, рантайм без devDependencies, `USER node`), а
+`scripts/entrypoint.sh` перед стартом накочує DDL-міграції схеми:
+
+```bash
+docker build -t task-tracker-api .
+docker run --rm -p 3000:3000 -e GIT_SHA="$(git rev-parse --short HEAD)" task-tracker-api
+curl -s localhost:3000/health   # {"status":"ok",...}
+curl -s localhost:3000/version  # {"sha":"<коміт>"}
+```
+
+Стейдж описано в [`render.yaml`](render.yaml): free web service з Docker-образу, `healthCheckPath: /health`,
+`autoDeployTrigger: 'off'` — деплой запускає GitHub Actions після зеленого CI, а Render не деплоїть по пушу.
+Persistent disk не використовується, тому БД на стейджі ефемерна (див. ADR-0004).
+
 ### Швидкий сценарій через curl
 
 ```bash
