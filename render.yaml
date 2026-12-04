@@ -1,0 +1,22 @@
+# Render Blueprint (spec-04, §4; ADR-0004).
+#
+# Dockerfile і контекст збірки — типові (корінь репозиторію), тому `dockerfilePath`/`dockerContext` не задаємо.
+# `autoDeployTrigger: 'off'` — деплой запускає GitHub Actions секретним deploy hook після зеленого CI
+# (`.github/workflows/deploy.yml`), а не Render сам по пушу.
+# Persistent disk не підключаємо: free-план його не має, тому ФС ефемерна й БД живе лише в межах інстансу.
+services:
+  - type: web
+    name: task-tracker-api
+    runtime: docker
+    plan: free
+    region: frankfurt
+    branch: main
+    healthCheckPath: /health
+    autoDeployTrigger: 'off'
+    envVars:
+      - key: DB_DRIVER
+        value: sqlite
+      - key: DB_PATH
+        value: /app/data/task-tracker.db
+      - key: LOG_LEVEL
+        value: info

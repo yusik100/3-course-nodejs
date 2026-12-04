@@ -7,13 +7,17 @@
 Реалізовано робочий API (ітерація 2, [`docs/specs/spec-02.md`](docs/specs/spec-02.md)): користувачі, тикети, зміна
 статусів, призначення виконавця й коментарі. Той самий код працює на двох драйверах — `memory` (прототип без БД) і
 `sqlite` (вбудований `node:sqlite`, типово). Шари розділені: роути → сервіси → репозиторії; SQL-запити живуть лише в
-репозиторіях, а DDL і health-check (`SELECT 1`) — у `src/db/`. Є один глобальний обробник помилок, наскрізний
-`X-Request-Id` через `AsyncLocalStorage`, ідемпотентне створення тикетів (`Idempotency-Key`) і ретраї на зайняту БД.
-JWT, хешування пароля й RBAC — наступні ітерації.
+репозиторіях, а версійовані міграції (`src/db/migrations/`, таблиця `schema_migrations`) і health-check (`SELECT 1`) —
+у `src/db/`. Схему накочує раннер (`migrate:schema`), демо-дані додає окрема команда `db:seed`. Є `GET /version` зі
+SHA задеплоєного коміта, один глобальний обробник помилок, наскрізний `X-Request-Id` через `AsyncLocalStorage`,
+ідемпотентне створення тикетів (`Idempotency-Key`) і ретраї на зайняту БД. JWT, хешування пароля й RBAC — наступні
+ітерації.
 
 Рішення зафіксовані в ADR: [`0001-use-node-sqlite`](docs/decisions/0001-use-node-sqlite.md),
 [`0002-async-local-storage-for-request-context`](docs/decisions/0002-async-local-storage-for-request-context.md),
-[`0003-raw-sql-with-sql-template-tag`](docs/decisions/0003-raw-sql-with-sql-template-tag.md).
+[`0003-raw-sql-with-sql-template-tag`](docs/decisions/0003-raw-sql-with-sql-template-tag.md),
+[`0004-ci-cd-and-hosting`](docs/decisions/0004-ci-cd-and-hosting.md),
+[`0005-migration-strategy`](docs/decisions/0005-migration-strategy.md).
 
 ## Ендпоінти
 
@@ -21,18 +25,19 @@ JWT, хешування пароля й RBAC — наступні ітераці
 `POST /tickets/:id/comments`; решта ендпоінтів працює без нього. Для `POST /tickets` додатково обовʼязковий
 `Idempotency-Key` (UUID).
 
-| Метод і шлях                        | Призначення                                 |
-| ----------------------------------- | ------------------------------------------- |
-| `GET /health`                       | стан застосунку й активний драйвер          |
-| `POST /users`                       | створити користувача                        |
-| `GET /users`, `GET /users/:id`      | список / один користувач                    |
-| `PATCH /users/:id`                  | змінити `role` та/або `displayName`         |
-| `POST /tickets`                     | створити тикет (`Idempotency-Key`)          |
-| `GET /tickets`                      | список із авторами й лічильником коментарів |
-| `GET /tickets/:id`                  | деталі тикета разом із коментарями          |
-| `PATCH /tickets/:id/status`         | `new → in_progress → resolved`, reopen      |
-| `PATCH /tickets/:id/assignee`       | призначити/зняти виконавця (лише `agent`)   |
-| `GET`, `POST /tickets/:id/comments` | коментарі до тикета                         |
+| Метод і шлях                        | Призначення                                                           |
+| ----------------------------------- | --------------------------------------------------------------------- |
+| `GET /health`                       | стан застосунку й активний драйвер                                    |
+| `GET /version`                      | SHA задеплоєного коміта (`GIT_SHA`/`RENDER_GIT_COMMIT`, фолбек `dev`) |
+| `POST /users`                       | створити користувача                                                  |
+| `GET /users`, `GET /users/:id`      | список / один користувач                                              |
+| `PATCH /users/:id`                  | змінити `role` та/або `displayName`                                   |
+| `POST /tickets`                     | створити тикет (`Idempotency-Key`)                                    |
+| `GET /tickets`                      | список із авторами й лічильником коментарів                           |
+| `GET /tickets/:id`                  | деталі тикета разом із коментарями                                    |
+| `PATCH /tickets/:id/status`         | `new → in_progress → resolved`, reopen                                |
+| `PATCH /tickets/:id/assignee`       | призначити/зняти виконавця (лише `agent`)                             |
+| `GET`, `POST /tickets/:id/comments` | коментарі до тикета                                                   |
 
 ### Формат помилок
 
@@ -66,13 +71,15 @@ JWT, хешування пароля й RBAC — наступні ітераці
 
 ## Змінні середовища
 
-| Змінна      | Типово              | Опис                                            |
-| ----------- | ------------------- | ----------------------------------------------- |
-| `PORT`      | `3000`              | порт HTTP-сервера                               |
-| `HOST`      | `0.0.0.0`           | хост HTTP-сервера                               |
-| `DB_DRIVER` | `sqlite`            | `sqlite` або `memory`                           |
-| `DB_PATH`   | `./task-tracker.db` | шлях до файлу SQLite (для `memory` ігнорується) |
-| `LOG_LEVEL` | `info`              | рівень логів pino                               |
+| Змінна              | Типово              | Опис                                                               |
+| ------------------- | ------------------- | ------------------------------------------------------------------ |
+| `PORT`              | `3000`              | порт HTTP-сервера                                                  |
+| `HOST`              | `0.0.0.0`           | хост HTTP-сервера                                                  |
+| `DB_DRIVER`         | `sqlite`            | `sqlite` або `memory`                                              |
+| `DB_PATH`           | `./task-tracker.db` | шлях до файлу SQLite (для `memory` ігнорується)                    |
+| `LOG_LEVEL`         | `info`              | рівень логів pino                                                  |
+| `GIT_SHA`           | —                   | SHA задеплоєного коміта для `GET /version`                         |
+| `RENDER_GIT_COMMIT` | —                   | SHA від Render; вживається, якщо `GIT_SHA` порожній (фолбек `dev`) |
 
 ## Технологічний стек
 
@@ -116,8 +123,8 @@ JWT, хешування пароля й RBAC — наступні ітераці
    npm start
    ```
 
-   `npm run build` компілює `src/` у `dist/` і **копіює `src/db/schema.sql` у `dist/db/`**: `tsc` не переносить
-   нес-TS файли, а без схеми `npm start` не зможе ініціалізувати БД.
+   `npm run build` компілює `src/` у `dist/` і **рекурсивно копіює `src/db/migrations/` у `dist/db/migrations/`**:
+   `tsc` не переносить не-TS файли, а без міграцій `npm start` не зможе ініціалізувати БД.
 
 ### Команди для якості коду
 
@@ -130,6 +137,50 @@ Git-хуки перевіряють код автоматично: перед к
 `unit/` (бізнес-правила на ручних фейках), `integration/` (репозиторії та `src/db/**` на реальному файловому SQLite
 у тимчасовій теці) і `e2e/` (реальний HTTP-сервер на `port: 0` + `fetch()`). Покриття гілок — `npm run coverage` /
 `make coverage`; мутаційне тестування — `npm run mutation` / `make mutation` (Stryker, звіт у `reports/mutation/`).
+
+### Міграції БД
+
+Схема живе у версійованих SQL-міграціях (`src/db/migrations/`, таблиця `schema_migrations`; див.
+[`docs/decisions/0005-migration-strategy.md`](docs/decisions/0005-migration-strategy.md)). Кроки розділені навмисно,
+щоб важкі операції не потрапляли в старт контейнера:
+
+| Команда                   | Що робить                                     | Коли запускати                                                      |
+| ------------------------- | --------------------------------------------- | ------------------------------------------------------------------- |
+| `npm run migrate:schema`  | швидкі DDL-міграції структури                 | при старті контейнера (`entrypoint.sh`) і локально після змін схеми |
+| `npm run migrate:indexes` | `CREATE INDEX` окремим кроком                 | вручну або окремим job-ом, **ніколи** на старті                     |
+| `npm run migrate:data`    | ідемпотентний backfill даних                  | вручну, поза startup-шляхом                                         |
+| `npm run db:seed`         | демо-дані: 3 користувачі, 3 тикети, коментарі | локально або на стейджі вручну, **не** на старті                    |
+
+Те саме через `make`: `make migrate-schema`, `make migrate-indexes`, `make migrate-data`, `make seed`. Повторний запуск
+безпечний: застосовані версії пропускаються, тому команда нічого не змінює.
+
+### Docker і стейдж
+
+Образ збирається з `Dockerfile` (multi-stage, `node:24.13-slim`, рантайм без devDependencies, `USER node`), а
+`scripts/entrypoint.sh` перед стартом накочує DDL-міграції схеми:
+
+```bash
+docker build -t task-tracker-api .
+docker run --rm -p 3000:3000 -e GIT_SHA="$(git rev-parse --short HEAD)" task-tracker-api
+curl -s localhost:3000/health   # {"status":"ok",...}
+curl -s localhost:3000/version  # {"sha":"<коміт>"}
+```
+
+Стейдж описано в [`render.yaml`](render.yaml): free web service з Docker-образу, `healthCheckPath: /health`,
+`autoDeployTrigger: 'off'` — деплой запускає GitHub Actions після зеленого CI, а Render не деплоїть по пушу.
+Persistent disk не використовується, тому БД на стейджі ефемерна (див. ADR-0004).
+
+### CI/CD
+
+- **`CI`** ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) — на `pull_request` і `push` у `main`: `npm ci`,
+  `npm run format:check`, `lint`, `typecheck`, `build`, `npm test` (unit + integration + e2e) і `commitlint` на
+  діапазоні комітів PR (`base.sha..head.sha`). Job `ci` — обов'язковий status check у ruleset на `main`, тому мердж
+  без зеленого прогону неможливий, а прямі пуші в `main` заборонені.
+- **`Deploy`** ([`.github/workflows/deploy.yml`](.github/workflows/deploy.yml)) — після успішного `CI` на `main`
+  викликає секретний Render deploy hook (`RENDER_DEPLOY_HOOK_URL` у Secrets) і чекає, доки стейдж почне віддавати
+  SHA цього коміта через `GET /version`. Ні SSH, ні доступів до БД у CI немає.
+- **Повідомлення комітів** — Conventional Commits ([`commitlint.config.js`](commitlint.config.js)); локально їх
+  перевіряє хук `.husky/commit-msg`, тому неможливо закомітити те, що потім упаде в CI.
 
 ### Швидкий сценарій через curl
 

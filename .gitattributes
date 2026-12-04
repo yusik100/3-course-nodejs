@@ -1,0 +1,10 @@
+# Shell-скрипти мають лежати в репозиторії з LF: CRLF у контейнері ламає shebang і дає
+# `exec ./scripts/entrypoint.sh: no such file or directory` (spec-04, §6).
+*.sh text eol=lf
+
+# Хуки husky — теж shell-скрипти, лише без розширення `.sh`: CRLF зіпсував би аргумент `$1` (шлях до файлу
+# повідомлення коміта) і `commitlint --edit` шукав би неіснуючий файл.
+.husky/* text eol=lf
+
+# SQL-міграції — текст, який читає раннер; LF, щоб вміст не залежав від платформи розробника.
+*.sql text eol=lf

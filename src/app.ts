@@ -93,6 +93,10 @@ export const buildApp = ({
     uptime: process.uptime(),
   }));
 
+  // SHA задеплоєного коміта (spec-04, §8): Render прокидає `RENDER_GIT_COMMIT`, локально — `GIT_SHA` або `dev`.
+  // Без автори й без `X-User-Id` — щоб `/version` можна було перевірити ззовні й у CD-пайплайні.
+  app.get('/version', () => ({ sha: config.gitSha }));
+
   app.register(usersModule, { service: usersService });
   app.register(ticketsModule, { service: ticketsService });
 

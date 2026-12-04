@@ -1,0 +1,58 @@
+# CD (spec-04, §4; ADR-0004): деплой на публічний стейдж Render запускається ЛИШЕ після зеленого CI на `main`.
+#
+# Замість SSH і Render Auto-Deploy — секретний deploy hook: один вузький секрет, який лише тригерить білд поточного
+# `main` і не дає доступу ні до сервера, ні до БД. Успіх деплою підтверджує сам застосунок: job чекає, доки стейдж
+# почне віддавати SHA цього коміта через `GET /version` (відповідь hook-а цього не доводить — вона асинхронна).
+name: Deploy
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-main
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: deploy-stage
+    if: github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      # Публічний URL стейджу. Типово — піддомен Render за іменем сервісу з render.yaml; перекривається змінною
+      # репозиторію STAGE_URL (Settings → Secrets and variables → Actions → Variables), якщо Render додав суфікс.
+      STAGE_URL: ${{ vars.STAGE_URL || 'https://task-tracker-api.onrender.com' }}
+      SHA: ${{ github.event.workflow_run.head_sha }}
+    steps:
+      - name: Trigger Render deploy hook
+        env:
+          DEPLOY_HOOK_URL: ${{ secrets.RENDER_DEPLOY_HOOK_URL }}
+        run: |
+          if [ -z "${DEPLOY_HOOK_URL}" ]; then
+            echo "::error::RENDER_DEPLOY_HOOK_URL не заданий у Secrets репозиторію"
+            exit 1
+          fi
+          curl -fsS --max-time 30 -X POST "${DEPLOY_HOOK_URL}"
+          echo "Deploy hook triggered for ${SHA}"
+
+      - name: Wait for the stage to report this commit
+        run: |
+          deadline=$(( $(date +%s) + 1200 ))
+          while [ "$(date +%s)" -lt "${deadline}" ]; do
+            body="$(curl -fsS --max-time 20 "${STAGE_URL}/version" || true)"
+            sha="$(printf '%s' "${body}" | sed -n 's/.*"sha"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')"
+            echo "${STAGE_URL}/version → ${sha:-<no answer>} (очікуємо ${SHA})"
+            if [ "${sha}" = "${SHA}" ]; then
+              echo "Стейдж віддає SHA цього коміта — деплой підтверджено"
+              exit 0
+            fi
+            sleep 15
+          done
+          echo "::error::Стейдж не почав віддавати ${SHA} за 20 хвилин"
+          exit 1

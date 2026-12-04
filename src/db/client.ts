@@ -1,14 +1,19 @@
 /**
- * Клієнт SQLite: відкриття, PRAGMA, схема, health-check і виконання запитів (spec-02, §3–§4).
+ * Клієнт SQLite: відкриття, PRAGMA, міграції схеми, health-check і виконання запитів (spec-02, §3–§4;
+ * spec-04, §7).
  *
  * Це єдина точка входу в `node:sqlite`. Репозиторії бачать лише `SqliteClient` (all/get/run/transaction),
  * тому `prepare` і сирі statement'и не розповзаються по модулях. `queryCount` існує для доказу відсутності N+1.
+ *
+ * Схему застосовує версійований раннер (`migrate(db, 'schema')`, ADR-0005): `openSqliteClient` і далі створює
+ * таблиці сам, тому integration- та e2e-тести не змінюють контрактів. Індекси й дані — окремі команди
+ * (`migrate:indexes`, `migrate:data`), вони в startup-шлях не входять.
  */
 
-import { readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 
 import { getLogger } from '../core/context.js';
+import { migrate } from './migrate.js';
 import type { Sql } from './sql.js';
 import { withTransaction } from './transaction.js';
 
@@ -25,8 +30,6 @@ export type SqliteClient = {
 /** Те, що приймає `StatementSync`: без boolean та ArrayBuffer (у Node 24.13 їх ще не додано). */
 type SqlInput = null | number | bigint | string | Uint8Array;
 
-const SCHEMA_URL = new URL('./schema.sql', import.meta.url);
-
 const toNumber = (value: number | bigint): number =>
   typeof value === 'bigint' ? Number(value) : value;
 
@@ -38,7 +41,7 @@ export const openSqliteClient = (path: string): SqliteClient => {
 
   db.exec('PRAGMA journal_mode = WAL');
   db.exec('PRAGMA busy_timeout = 5000');
-  db.exec(readFileSync(SCHEMA_URL, 'utf8'));
+  migrate(db, 'schema');
 
   const probe = db.prepare('SELECT 1 AS ok').get() as { ok?: number | bigint } | undefined;
   if (probe?.ok === undefined || toNumber(probe.ok) !== 1) {

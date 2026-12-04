@@ -1,0 +1,62 @@
+# CI (spec-04, §1; ADR-0004): той самий набір перевірок, що й локально, але на чистому оточенні GitHub.
+#
+# Job `ci` — обов'язковий status check у ruleset на `main`: без зеленого прогону кнопка Merge заблокована.
+# Раннер не отримує жодних секретів і не має доступу до БД staging/prod: тести працюють із `:memory:`
+# і тимчасовими файлами SQLite.
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  ci:
+    name: ci
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          # Повна історія: commitlint порівнює коміти PR із базовою гілкою (`base.sha..head.sha`).
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Formatting
+        run: npm run format:check
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Build
+        run: npm run build
+
+      - name: Tests (unit + integration + e2e)
+        run: npm test
+
+      - name: Conventional commits (PR only)
+        if: github.event_name == 'pull_request'
+        run: |
+          npx --no -- commitlint \
+            --from "${{ github.event.pull_request.base.sha }}" \
+            --to "${{ github.event.pull_request.head.sha }}" \
+            --verbose
