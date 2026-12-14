@@ -1,0 +1,99 @@
+привіт, треба зробити завдання  перформанс і винесення бібліотеки з DI. зараз ми обговоримо що потрібно зробити, і потім треба записати це в спеку docs/specs/spec-05.md десь до 100 рядків за standards/spec-format.md, тому поки що просто обговорення, код і спеку ще не пиши. подивись поточний стан репи (src/, test/, package.json, Makefile, docs/specs/spec-04.md і docs/decisions/) і скажи, що думаєш.
+треба знайти реальні боттлнеки на реально запущеному сервісі (node dist/index.js), зафіксувати базову лінію, потім за цими даними винести найвразливіший модуль в окрему бібліотеку з чистим DI і типізованим публічним контрактом, порефакторити знайдений боттлнек і повторно прогнати виміри.
+я думаю зробити так:
+сценарії навантаження: S1 - читання (GET /tickets з фільтрами і без, GET /tickets/:id), S2 - конкурентний запис (POST /tickets з Idempotency-Key і replay + POST /tickets/:id/comments), S3 - змішаний трафік + паралельний GET /health щоб бачити затримку Event Loop.
+окремий скрипт наповнення бенчмарк-БД (не чіпати db:seed і старт), бо на 3 тикетах ми нічого не побачимо, треба десятки тисяч записів.
+додати в Makefile і package.json команди make load і make profile: make load ганяє реальний сервер, робить 3 повтори (min/median/max щоб було видно розкид) і збирає RPS, p50/p95/p99, CPU vs очікування, Event Loop lag і RAM (process.memoryUsage()); make profile знімає CPU-профіль під навантаженням (node --cpu-prof або --prof). плюс окремий прогін по БД: EXPLAIN QUERY PLAN, кількість рядків і порівняння до/після migrate:indexes.
+за реальними цифрами визначити найвразливіший модуль (швидше за все це буде tickets) і винести його в окрему локальну бібліотеку (наприклад, packages/tickets через npm workspaces) зі строгим публічним контрактом в index.ts. там має бути чистий DI, усі залежності (репозиторії, UsersDirectory, логер тощо) передаються явно через фабрику/інтерфейси, і сама бібліотека взагалі не знає ні про fastify, ні про node:sqlite, ні про AsyncLocalStorage, ні про конкретні реалізації (memory/sqlite).
+ще треба додати ADR в docs/decisions/ за MADR на межі винесеного модуля і дизайн DI.
+у non-goals одразу виносимо фронтенд (Lighthouse/PageSpeed/web-vitals, бо в нас API-only), переїзд на Postgres, і /version чіпати не треба, бо він уже є з 4-ї лаби. усі наявні тести (unit, integration, e2e) і лінт/тайпчек/білд мають залишитися зеленими.
+подивись на це все відносно нашого коду і підкажи, чи бачиш ти тут якісь проблеми або ризики (наприклад, як це зв’язати з tsconfig, eslint, Dockerfile, stryker і поточними тестами). ще глянь на поточний src/ і назви 3-5 конкретних місць, які вже виглядають як потенційні боттлнеки, на що варто звернути увагу при вимірах. і напиши, які уточнювальні питання мені ще варто вирішити перед тим, як писати spec-05.md. це повідомлення піде як початкова точка, потім зробимо spec-05.md як треба з гарним форматуванням і тим, що вирішимо.
+
+
+термінал працює. ось по пунктах, можна записувати в docs/specs/spec-05.md:
+беремо 20 000 тикетів, десь 60 000 коментарів, 5-10 користувачів і десь 1 000 idempotency keys, щоб baseline нормально відпрацював і не впав на ліміті змінних sqlite. а сам ризик з 32 766 просто тримаємо в голові і закриємо рефакторингом countComments.
+основний прогін на LOG_LEVEL=info, як у проді, плюс один контрольний на silent, щоб бачити скільки саме забирають логи.
+штучні відсотки наперед не ставимо, в AC просто фіксуємо відтворювані виміри до/після (3 повтори з min/median/max), реальне покращення на знайденому боттлнеку і щоб не було регресій по RAM і тестах.
+можна оптимізувати 2-3 реальні проблеми за даними профілю і EXPLAIN, але з чітким порівнянням до/після.
+так, API-контракт не чіпаємо, пагінацію в non-goals, оптимізуємо тільки всередині (SQL, індекси, кеш стейтментів, логування тощо).
+у packages/tickets виносимо тільки сервіс, типи, порти і доменні помилки, а адаптери (memory і sqlite), роути та схеми лишаються в src/modules/tickets/. node:crypto у бібліотеці лишаємо, бо це вбудований модуль Node без зайвих залежностей, просто зафіксуємо це в ADR.
+згодна, бібліотека приймає Logger-порт явно через фабрику createTicketsService, а в src/app.ts підставляємо адаптер, який делегує в getLogger(). у новому ADR вкажемо це як амендмент до ADR-0002.
+робимо власні доменні класи помилок у packages/tickets (без HTTP statusCode), а в застосунку мапимо їх у AppError. unit-тести сервісу оновимо під помилки бібліотеки.
+беремо варіант (A) npm workspace packages/tickets зі своїм tsconfig -> dist і exports у package.json, а корінь імпортує за ім'ям пакета. відповідно оновлюємо порядок у ci.yml і pre-push, Dockerfile, coverage і stryker.config.json (хай unit-тести для Stryker імпортують джерело напряму, щоб мутанти реально перевірялися).
+робимо один ADR docs/decisions/0006-tickets-library-boundary-and-di.md (межа модуля, дизайн DI і амендмент ADR-0002). README.md оновлюємо під make load і make profile, а standards/** не чіпаємо.
+так, const unused = 'test' у src/app.ts приберемо першим кроком, щоб знімати baseline на чистому зеленому репо.
+так, 0001-core-indexes.sql не редагуємо, нові індекси тільки через src/db/migrations/index/0002-*.sql, а EXPLAIN QUERY PLAN до/після знімаємо на тому самому bench-файлі (плюс ANALYZE).
+перемикаю на Act mode, напиши тепер docs/specs/spec-05.md за standards/spec-format.md десь до 100 рядків, поки без змін у коді
+
+
+const unused вже прибрала. роби scripts/bench/seed.ts, зроби харнес для make load, make profile і скрипт для EXPLAIN QUERY PLAN + row counts. додай відповідні скрипти в package.json, цілі load і profile в Makefile, і підключи scripts/**/*.ts у tsconfig.json. бейзлайн сама прожену
+
+
+я прогнала baseline (bench:explain, make load, make profile) і зберегла його в reports/perf/baseline/. цифри:
+
+S1 (читання) - RPS median 3.02, p95 2986.68 ms, CPU 109.62%, ELU 99.87%, EL delay p99 2497.71 ms, RSS peak 375.32 MB (у профілі: all @ db/client.js 32.4%, GC 13.5%, mapTicketRow 7.8%, mapTicketWithAuthors 2.9%).
+S2 (запис) - RPS median 38.45, p95 289.99 ms, CPU всього 12.37%, але ELU 99.93% і EL delay p99 309.59 ms (у профілі withTransaction 64.8% синхронний fsync на COMMIT при дефолтному synchronous=FULL + відкриття write-транзакції навіть на replay).
+S3 (змішаний) - RPS median 9.95, p95 1428.91 ms, /health p99 1736.26 ms, CPU 102.69% (той самий профіль, що в S1).
+silent проти info - різниця в межах шуму (S3: 9.95 vs 9.88 RPS), тож логи не головний боттлнек.
+EXPLAIN QUERY PLAN: index/0001-core-indexes уже перевів усі фільтри й countComments на SEARCH ... USING INDEX / COVERING INDEX без USE TEMP B-TREE, тому зайві індекси в 0002-*.sql додавати не будемо, щоб не гальмувати S2.
+за даними найвразливіший модуль однозначно tickets. давай зробимо це двома кроками, щоб архітектура і оптимізації були окремо.
+зараз тільки винесення бібліотеки і ADR:
+винеси packages/tickets як npm workspace (@task-tracker/tickets, варіант A зі spec-05.md) - сервіс, типи, порти (TicketsRepository, UsersDirectory, Logger) і доменні помилки без HTTP statusCode; node:crypto лишаємо; строгий exports через dist/index.js + dist/index.d.ts; без fastify, node:sqlite і node:async_hooks усередині пакета.
+у src/modules/tickets/ лишаються тільки адаптери (memory/sqlite), роути, схеми й мапер доменних помилок бібліотеки в AppError; у src/app.ts передаємо logger-адаптер поверх getLogger().
+онови інтеграцію - package.json (workspaces + скрипти збірки пакета), package-lock.json, ci.yml, .husky/pre-push, Dockerfile, coverage, stryker.config.json (unit-тести сервісу хай імпортують джерело пакета напряму й перевіряють помилки бібліотеки), і README.md (додай make load і make profile).
+напиши docs/decisions/0006-tickets-library-boundary-and-di.md за standards/madr-format.md з опорою на реальні цифри baseline, межею модуля, дизайном DI, амендментом ADR-0002 і node:crypto.
+прожени lint, typecheck, build, npm test і git grep -nE "fastify|node:sqlite|node:async_hooks" -- packages/tickets/, усе має бути зелене, а reports/perf/baseline/ не чіпай.
+=== S1 (samples=11209) ===
+ 32.4%   3631  all @ db/client.js:31
+ 13.5%   1516  (garbage collector) @ native:-1
+  7.8%    870  mapTicketRow @ tickets/tickets.repository.js:5
+  6.6%    735  (anonymous) @ native:-1
+  5.3%    589  writevGeneric @ node:internal/stream_base_commons:120
+  3.0%    336  asString @ lib/serializer.js:92
+  2.9%    327  mapTicketWithAuthors @ tickets/tickets.repository.js:17
+  2.8%    311  anonymous1 @ native:129
+  2.3%    255  readFileUtf8 @ native:-1
+  1.9%    209  (anonymous) @ tickets/tickets.sqlite.repository.js:67
+  1.6%    176  writev @ native:-1
+  1.5%    172  anonymous0 @ native:377
+
+=== S2 (samples=6183) ===
+ 64.8%   4007  withTransaction @ db/transaction.js:7
+  4.2%    257  readFileUtf8 @ native:-1
+  2.2%    135  openSqliteClient @ db/client.js:18
+  2.1%    128  get @ db/client.js:37
+  2.0%    124  wrapSafe @ cjs/loader:1692
+  1.7%    104  internalModuleStat @ native:-1
+  1.4%     89  (anonymous) @ dns/utils:85
+  1.0%     61  (idle) @ native:-1
+  0.9%     55  lstat @ native:-1
+  0.8%     47  (program) @ native:-1
+  0.5%     34  open @ native:-1
+  0.5%     28  compileForInternalLoader @ bootstrap/realm:382
+
+=== S3 (samples=8435) ===
+ 34.1%   2879  all @ db/client.js:31
+  7.8%    656  (garbage collector) @ native:-1
+  7.2%    604  mapTicketRow @ tickets/tickets.repository.js:5
+  5.9%    497  (anonymous) @ native:-1
+  5.1%    433  writevGeneric @ node:internal/stream_base_commons:120
+  3.2%    268  readFileUtf8 @ native:-1
+  3.2%    267  mapTicketWithAuthors @ tickets/tickets.repository.js:17
+  2.7%    225  asString @ lib/serializer.js:92
+  2.6%    217  anonymous1 @ native:129
+  2.0%    165  anonymous0 @ native:377
+  1.7%    147  (anonymous) @ tickets/tickets.sqlite.repository.js:67
+  1.7%    145  writev @ native:-1
+
+
+
+тепер оптимізуємо знайдені боттлнеки за реальними даними baseline і профілів. API-контракт, статуси, формат відповідей і папку reports/perf/baseline/ не чіпаємо.
+ось точні цифри з профілів і load-report, на які спираємось:
+S1 (RPS 3.02, p95 2986.68 ms, CPU 109.62%, RSS 375.32 MB): all @ db/client.js 32.4%, GC 13.5%, mapTicketRow 7.8%, mapTicketWithAuthors 2.9%.
+S2 (RPS 38.45, p95 289.99 ms, CPU 12.37%, ELU 99.93%, EL delay p99 309.59 ms): withTransaction @ db/transaction.js 64.8% - синхронний fsync на COMMIT при synchronous=FULL і write-транзакція навіть на replay.
+S3 (RPS 9.95, /health p99 1736.26 ms, CPU 102.69%): all @ db/client.js 34.1%, GC 7.8%, mapTicketRow 7.2%, mapTicketWithAuthors 3.2%.
+зроби такі 3 оптимізації:
+у src/db/client.ts додай db.exec('PRAGMA synchronous = NORMAL') після journal_mode = WAL (стандарт для WAL-режиму, щоб прибрати зайвий fsync на кожен комміт), зроби обмежений кеш (LRU або FIFO з лімітом розміру) для StatementSync (db.prepare), щоб не парсити однакові SQL щоразу і не мати витоку пам'яті, і прибери eager-виклик describe(query) з regex на кожному all/get/run (кешуй нормалізований SQL разом зі стейтментом).
+у src/modules/tickets/tickets.sqlite.repository.ts і packages/tickets/src/service.ts розвантаж S1/S3: у countComments для великих списків ticketIds (наприклад більше 256) роби фіксований запит SELECT ticket_id, COUNT(*) AS total FROM ticket_comments GROUP BY ticket_id по covering-індексу idx_ticket_comments_ticket замість WHERE ticket_id IN (20000 × ?), так запит закешується, не буде парсити 60 KB SQL, закриє ліміт 32 766 змінних і лишить рівно 2 SQL-запити на GET /tickets для тесту. плюс прибери зайві проміжні об'єкти і spread-копіювання в mapTicketWithAuthors і service.list, щоб збирати об'єкт за один прохід і розвантажити GC.
+у src/modules/tickets/tickets.sqlite.repository.ts в createTicketIdempotent спершу перевіряй наявність ключа в idempotency_keys звичайним SELECT до відкриття BEGIN IMMEDIATE, а всередині транзакції залиш повторну перевірку на випадок гонки, щоб replay не брав ексклюзивний write-lock.
+після цього прожени npm run build, npm run lint, npm run typecheck і npm test, і все, далі я сама подивлюсь make load і make profile на своїй машині для порівняння до/після.
