@@ -7,18 +7,22 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
-import type { TicketStatus } from '../../src/core/domain.js';
-import { AppError } from '../../src/core/errors.js';
-import type { TicketsRepository } from '../../src/modules/tickets/tickets.repository.js';
-import { createTicketsService } from '../../src/modules/tickets/tickets.service.js';
-import type {
-  CreateTicketIdempotentInput,
-  DirectoryUser,
-  Ticket,
-  TicketComment,
-  TicketWithAuthors,
-} from '../../src/modules/tickets/tickets.types.js';
-import { createFakeTicketsRepository, createFakeUsersDirectory } from '../support/fakes.js';
+import {
+  createTicketsService,
+  TicketsError,
+  type CreateTicketIdempotentInput,
+  type DirectoryUser,
+  type Ticket,
+  type TicketComment,
+  type TicketsRepository,
+  type TicketStatus,
+  type TicketWithAuthors,
+} from '../../packages/tickets/src/index.js';
+import {
+  createFakeLogger,
+  createFakeTicketsRepository,
+  createFakeUsersDirectory,
+} from '../support/fakes.js';
 
 const NOW = '2026-01-01T00:00:00.000Z';
 
@@ -63,16 +67,21 @@ const createService = (
   createTicketsService({
     tickets: createFakeTicketsRepository(overrides),
     users: createFakeUsersDirectory(users),
+    logger: createFakeLogger().logger,
   });
 
-const expectAppError = (operation: () => unknown, code: string): void => {
-  assert.throws(operation, (error: unknown) => error instanceof AppError && error.code === code);
+const expectTicketsError = (operation: () => unknown, code: string): void => {
+  assert.throws(
+    operation,
+    (error: unknown) =>
+      error instanceof TicketsError && error.code === code && !('statusCode' in error),
+  );
 };
 
 describe('TicketsService.create', () => {
   it('кидає Unauthorized, якщо актора не існує', () => {
     const service = createService({}, []);
-    expectAppError(() => service.create(99, { title: 'Hello' }, 'key-1'), 'UNAUTHORIZED');
+    expectTicketsError(() => service.create(99, { title: 'Hello' }, 'key-1'), 'UNAUTHORIZED');
   });
 
   it('нормалізує title/description/priority і передає key у репозиторій', () => {
@@ -142,7 +151,10 @@ describe('TicketsService.create', () => {
       createTicketIdempotent: () => ({ kind: 'key-reused' }),
     });
 
-    expectAppError(() => service.create(1, { title: 'Hello' }, 'key-4'), 'IDEMPOTENCY_KEY_REUSED');
+    expectTicketsError(
+      () => service.create(1, { title: 'Hello' }, 'key-4'),
+      'IDEMPOTENCY_KEY_REUSED',
+    );
   });
 
   it('хеш залежить від нормалізованих title/description/priority', () => {
@@ -166,7 +178,7 @@ describe('TicketsService.create', () => {
 describe('TicketsService.get', () => {
   it('кидає NotFound для невідомого тикета', () => {
     const service = createService();
-    expectAppError(() => service.get(999), 'NOT_FOUND');
+    expectTicketsError(() => service.get(999), 'NOT_FOUND');
   });
 
   it('повертає деталі разом із коментарями', () => {
@@ -211,7 +223,7 @@ describe('TicketsService.list', () => {
 describe('TicketsService.listComments', () => {
   it('кидає NotFound, якщо тикета немає', () => {
     const service = createService();
-    expectAppError(() => service.listComments(999), 'NOT_FOUND');
+    expectTicketsError(() => service.listComments(999), 'NOT_FOUND');
   });
 
   it('повертає коментарі наявного тикета', () => {
@@ -227,17 +239,17 @@ describe('TicketsService.listComments', () => {
 describe('TicketsService.addComment', () => {
   it('кидає Unauthorized, якщо актора не існує', () => {
     const service = createService({}, []);
-    expectAppError(() => service.addComment(99, 1, 'Text'), 'UNAUTHORIZED');
+    expectTicketsError(() => service.addComment(99, 1, 'Text'), 'UNAUTHORIZED');
   });
 
   it('кидає NotFound, якщо тикета немає', () => {
     const service = createService();
-    expectAppError(() => service.addComment(1, 999, 'Text'), 'NOT_FOUND');
+    expectTicketsError(() => service.addComment(1, 999, 'Text'), 'NOT_FOUND');
   });
 
   it('кидає ValidationError для порожнього тіла', () => {
     const service = createService({ findById: () => makeTicket() });
-    expectAppError(() => service.addComment(1, 1, '   '), 'VALIDATION_FAILED');
+    expectTicketsError(() => service.addComment(1, 1, '   '), 'VALIDATION_FAILED');
   });
 
   it('trim-ить тіло і передає автора/тикет у репозиторій', () => {
@@ -262,7 +274,7 @@ describe('TicketsService.addComment', () => {
 describe('TicketsService.changeStatus', () => {
   it('кидає NotFound для невідомого тикета', () => {
     const service = createService();
-    expectAppError(() => service.changeStatus(999, 'in_progress'), 'NOT_FOUND');
+    expectTicketsError(() => service.changeStatus(999, 'in_progress'), 'NOT_FOUND');
   });
 
   const allowed: readonly (readonly [TicketStatus, TicketStatus])[] = [
@@ -291,7 +303,7 @@ describe('TicketsService.changeStatus', () => {
   for (const [from, to] of invalid) {
     it(`відхиляє перехід ${from} → ${to}`, () => {
       const service = createService({ findById: () => makeTicket({ status: from }) });
-      expectAppError(() => service.changeStatus(1, to), 'INVALID_STATUS_TRANSITION');
+      expectTicketsError(() => service.changeStatus(1, to), 'INVALID_STATUS_TRANSITION');
     });
   }
 
@@ -301,24 +313,24 @@ describe('TicketsService.changeStatus', () => {
       updateStatus: () => undefined,
     });
 
-    expectAppError(() => service.changeStatus(1, 'in_progress'), 'NOT_FOUND');
+    expectTicketsError(() => service.changeStatus(1, 'in_progress'), 'NOT_FOUND');
   });
 });
 
 describe('TicketsService.assign', () => {
   it('кидає Unauthorized, якщо актора не існує', () => {
     const service = createService({}, []);
-    expectAppError(() => service.assign(99, 1, null), 'UNAUTHORIZED');
+    expectTicketsError(() => service.assign(99, 1, null), 'UNAUTHORIZED');
   });
 
   it('кидає Forbidden, якщо актор не agent', () => {
     const service = createService();
-    expectAppError(() => service.assign(1, 1, 2), 'FORBIDDEN');
+    expectTicketsError(() => service.assign(1, 1, 2), 'FORBIDDEN');
   });
 
   it('кидає NotFound, якщо тикета немає', () => {
     const service = createService();
-    expectAppError(() => service.assign(2, 999, null), 'NOT_FOUND');
+    expectTicketsError(() => service.assign(2, 999, null), 'NOT_FOUND');
   });
 
   it('кидає NotFound, якщо тикета немає, навіть із невалідним assignee', () => {
@@ -331,18 +343,18 @@ describe('TicketsService.assign', () => {
       },
     });
 
-    expectAppError(() => service.assign(2, 999, 1), 'NOT_FOUND');
+    expectTicketsError(() => service.assign(2, 999, 1), 'NOT_FOUND');
     assert.equal(updateCalled, false);
   });
 
   it('кидає NotFound, якщо виконавця не існує', () => {
     const service = createService({ findById: () => makeTicket() });
-    expectAppError(() => service.assign(2, 1, 99), 'NOT_FOUND');
+    expectTicketsError(() => service.assign(2, 1, 99), 'NOT_FOUND');
   });
 
   it('кидає Conflict, якщо виконавець не agent', () => {
     const service = createService({ findById: () => makeTicket() });
-    expectAppError(() => service.assign(2, 1, 1), 'ASSIGNEE_NOT_AGENT');
+    expectTicketsError(() => service.assign(2, 1, 1), 'ASSIGNEE_NOT_AGENT');
   });
 
   it('знімає виконавця через null', () => {
@@ -383,6 +395,6 @@ describe('TicketsService.assign', () => {
       updateAssignee: () => undefined,
     });
 
-    expectAppError(() => service.assign(2, 1, null), 'NOT_FOUND');
+    expectTicketsError(() => service.assign(2, 1, null), 'NOT_FOUND');
   });
 });

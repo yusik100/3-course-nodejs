@@ -6,19 +6,8 @@
  * - ключ ідемпотентності й тикет пишуться однією транзакцією.
  */
 
-import type { SqliteClient } from '../../db/client.js';
-import { withRetry } from '../../db/retry.js';
-import { empty, join, sql, type Sql } from '../../db/sql.js';
-import {
-  mapCommentRow,
-  mapTicketRow,
-  mapTicketWithAuthors,
-  type CommentRow,
-  type TicketRow,
-  type TicketWithAuthorsRow,
-  type TicketsRepository,
-} from './tickets.repository.js';
 import type {
+  Author,
   CreateTicketIdempotentInput,
   IdempotentTicketResult,
   NewComment,
@@ -26,8 +15,68 @@ import type {
   Ticket,
   TicketComment,
   TicketFilter,
+  TicketsRepository,
   TicketWithAuthors,
-} from './tickets.types.js';
+} from '@task-tracker/tickets';
+
+import type { SqliteClient } from '../../db/client.js';
+import { withRetry } from '../../db/retry.js';
+import { empty, join, sql, type Sql } from '../../db/sql.js';
+
+export type TicketRow = {
+  readonly id: number;
+  readonly title: string;
+  readonly description: string | null;
+  readonly status: Ticket['status'];
+  readonly priority: Ticket['priority'];
+  readonly reporter_id: number;
+  readonly assignee_id: number | null;
+  readonly created_at: string;
+  readonly updated_at: string;
+};
+
+export type TicketWithAuthorsRow = TicketRow & {
+  readonly reporter_display_name: string;
+  readonly assignee_display_name: string | null;
+};
+
+export type CommentRow = {
+  readonly id: number;
+  readonly ticket_id: number;
+  readonly author_id: number;
+  readonly body: string;
+  readonly created_at: string;
+  readonly author_display_name: string;
+};
+
+export const mapTicketRow = (row: TicketRow): Ticket => ({
+  id: row.id,
+  title: row.title,
+  description: row.description,
+  status: row.status,
+  priority: row.priority,
+  reporterId: row.reporter_id,
+  assigneeId: row.assignee_id,
+  createdAt: row.created_at,
+  updatedAt: row.updated_at,
+});
+
+const toAuthor = (id: number, displayName: string): Author => ({ id, displayName });
+
+export const mapTicketWithAuthors = (row: TicketWithAuthorsRow): TicketWithAuthors => ({
+  ...mapTicketRow(row),
+  reporter: toAuthor(row.reporter_id, row.reporter_display_name),
+  assignee:
+    row.assignee_id === null ? null : toAuthor(row.assignee_id, row.assignee_display_name ?? ''),
+});
+
+export const mapCommentRow = (row: CommentRow): TicketComment => ({
+  id: row.id,
+  ticketId: row.ticket_id,
+  author: toAuthor(row.author_id, row.author_display_name),
+  body: row.body,
+  createdAt: row.created_at,
+});
 
 type IdempotencyRow = {
   readonly request_hash: string;

@@ -3,8 +3,6 @@
  * Імена авторів беруться з порту `UsersDirectory` — модуль Tickets не імпортує файли Users.
  */
 
-import { createIdGenerator } from '../../core/ids.js';
-import type { TicketsRepository } from './tickets.repository.js';
 import type {
   Author,
   CreateTicketIdempotentInput,
@@ -14,9 +12,12 @@ import type {
   Ticket,
   TicketComment,
   TicketFilter,
+  TicketsRepository,
   TicketWithAuthors,
   UsersDirectory,
-} from './tickets.types.js';
+} from '@task-tracker/tickets';
+
+import { createIdGenerator } from '../../core/ids.js';
 
 export const createMemoryTicketsRepository = (users: UsersDirectory): TicketsRepository => {
   const tickets = new Map<number, Ticket>();

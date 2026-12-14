@@ -5,15 +5,16 @@
 
 import { randomUUID } from 'node:crypto';
 
+import { createTicketsService, type Logger } from '@task-tracker/tickets';
 import Fastify, { LogController, type FastifyInstance, type FastifyServerOptions } from 'fastify';
 
 import { loadConfig, type AppConfig } from './config/env.js';
-import { getRequestId } from './core/context.js';
+import { getLogger, getRequestId } from './core/context.js';
 import { openSqliteClient, type SqliteClient } from './db/client.js';
 import { ticketsModule } from './modules/tickets/index.js';
+import { withMappedTicketsErrors } from './modules/tickets/tickets.error-mapper.js';
 import { createMemoryTicketsRepository } from './modules/tickets/tickets.memory.repository.js';
 import { createSqliteTicketsRepository } from './modules/tickets/tickets.sqlite.repository.js';
-import { createTicketsService } from './modules/tickets/tickets.service.js';
 import { usersModule } from './modules/users/index.js';
 import { createMemoryUsersRepository } from './modules/users/users.memory.repository.js';
 import { createSqliteUsersRepository } from './modules/users/users.sqlite.repository.js';
@@ -38,6 +39,17 @@ const readHeader = (value: string | string[] | undefined): string | undefined =>
   const trimmed = raw?.trim();
   return trimmed === undefined || trimmed === '' ? undefined : trimmed;
 };
+
+/**
+ * Logger-адаптер бібліотеки поверх request-scoped `getLogger()` (spec-05, §6; ADR-0006).
+ * Бібліотека отримує порт явно, а ALS лишається механізмом застосунку: методи делегують у контекст запиту.
+ */
+const createRequestLogger = (): Logger => ({
+  debug: (fields, message) => getLogger().debug(fields, message),
+  info: (fields, message) => getLogger().info(fields, message),
+  warn: (fields, message) => getLogger().warn(fields, message),
+  error: (fields, message) => getLogger().error(fields, message),
+});
 
 /**
  * Створює Fastify-інстанс без запуску сервера — щоб його можна було тестувати через `app.inject()`.
@@ -78,10 +90,13 @@ export const buildApp = ({
       : createSqliteTicketsRepository(client);
 
   const usersService = createUsersService(usersRepository);
-  const ticketsService = createTicketsService({
-    tickets: ticketsRepository,
-    users: usersRepository,
-  });
+  const ticketsService = withMappedTicketsErrors(
+    createTicketsService({
+      tickets: ticketsRepository,
+      users: usersRepository,
+      logger: createRequestLogger(),
+    }),
+  );
 
   registerRequestContext(app);
   registerErrorHandler(app);

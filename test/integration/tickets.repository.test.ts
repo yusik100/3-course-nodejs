@@ -5,10 +5,10 @@
 import assert from 'node:assert/strict';
 import { after, before, describe, it } from 'node:test';
 
+import type { NewTicket, TicketsRepository } from '@task-tracker/tickets';
+
 import type { SqliteClient } from '../../src/db/client.js';
-import type { TicketsRepository } from '../../src/modules/tickets/tickets.repository.js';
 import { createSqliteTicketsRepository } from '../../src/modules/tickets/tickets.sqlite.repository.js';
-import type { NewTicket } from '../../src/modules/tickets/tickets.types.js';
 import type { UsersRepository } from '../../src/modules/users/users.repository.js';
 import { createSqliteUsersRepository } from '../../src/modules/users/users.sqlite.repository.js';
 import { createTempDb, type TempDb } from '../support/temp-db.js';

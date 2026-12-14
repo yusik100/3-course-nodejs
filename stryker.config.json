@@ -4,7 +4,7 @@
   "commandRunner": {
     "command": "node --import tsx --test \"test/unit/**/*.test.ts\""
   },
-  "mutate": ["src/modules/tickets/tickets.service.ts", "src/db/retry.ts", "src/core/actor.ts"],
+  "mutate": ["packages/tickets/src/service.ts", "src/db/retry.ts", "src/core/actor.ts"],
   "coverageAnalysis": "off",
   "ignoreStatic": false,
   "reporters": ["clear-text", "progress", "html", "json"],

@@ -1,5 +1,6 @@
 node_modules/
 dist/
+packages/tickets/dist/
 coverage/
 reports/
 package-lock.json
