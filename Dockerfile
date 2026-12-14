@@ -13,6 +13,8 @@ FROM node:24.13-slim AS deps
 WORKDIR /app
 
 COPY package.json package-lock.json ./
+# Workspace-пакет мусить мати маніфест до `npm ci`: npm читає `workspaces` і лінкує `@task-tracker/tickets`.
+COPY packages/tickets/package.json ./packages/tickets/package.json
 # `--ignore-scripts`: `prepare` викликає husky, якому в контейнері нічого робити (немає ні git, ні хук-потреби).
 RUN npm ci --ignore-scripts
 
@@ -20,6 +22,7 @@ FROM deps AS build
 WORKDIR /app
 
 COPY tsconfig.json tsconfig.build.json ./
+COPY packages ./packages
 COPY src ./src
 RUN npm run build
 
@@ -31,10 +34,12 @@ ENV NODE_ENV=production \
     DB_PATH=/app/data/task-tracker.db
 
 COPY package.json package-lock.json ./
+COPY packages/tickets/package.json ./packages/tickets/package.json
 # Те саме, що в стадії deps, плюс без devDependencies: у рантаймі не потрібні ні tsc, ні tsx, ні husky.
 RUN npm ci --omit=dev --ignore-scripts && npm cache clean --force
 
 COPY --from=build /app/dist ./dist
+COPY --from=build /app/packages/tickets/dist ./packages/tickets/dist
 COPY scripts/entrypoint.sh ./scripts/entrypoint.sh
 # `sed` нормалізує EOL: на Windows-чекауті файл може мати CRLF, і тоді shebang стає `/usr/bin/env: 'bash\r'`
 # — контейнер не стартує. `.gitattributes` захищає клони, `sed` — конкретний образ.

@@ -7,7 +7,7 @@
 
 .DEFAULT_GOAL := help
 
-.PHONY: help install build migrate-schema migrate-indexes migrate-data seed smoke test coverage mutation typecheck lint lint-fix format format-check
+.PHONY: help install build migrate-schema migrate-indexes migrate-data seed smoke test coverage mutation typecheck lint lint-fix format format-check load profile
 
 help:
 	@echo Task Tracker API - доступні цілі:
@@ -26,6 +26,8 @@ help:
 	@echo   make format        - відформатувати код Prettier (--write)
 	@echo   make format-check  - перевірити форматування, не змінюючи файли
 	@echo   make typecheck     - перевірити типи TypeScript (tsc --noEmit)
+	@echo   make load          - бенчмарк S1/S2/S3 на node dist/index.js (3 повтори, reports/perf/)
+	@echo   make profile       - CPU-профіль сервера під навантаженням (reports/perf/profiles/)
 
 ## Встановити залежності (ініціалізує husky через prepare-скрипт)
 install:
@@ -86,3 +88,11 @@ format-check:
 ## Перевірити типи TypeScript
 typecheck:
 	npm run typecheck
+
+## Бенчмарк S1/S2/S3 на реальному `node dist/index.js` (3 повтори; шаблон bench-БД створюється за потреби)
+load: build
+	npm run bench:load
+
+## Зняти CPU-профіль сервера під навантаженням (`node --cpu-prof`, артефакти в reports/perf/profiles/)
+profile: build
+	npm run bench:profile

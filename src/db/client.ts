@@ -30,6 +30,16 @@ export type SqliteClient = {
 /** Те, що приймає `StatementSync`: без boolean та ArrayBuffer (у Node 24.13 їх ще не додано). */
 type SqlInput = null | number | bigint | string | Uint8Array;
 
+type PreparedStatement = ReturnType<DatabaseSync['prepare']>;
+
+type CachedStatement = {
+  readonly statement: PreparedStatement;
+  readonly description: string;
+};
+
+/** Обмежений LRU-кеш statements: не парсимо однаковий SQL щоразу і не тримаємо необмежений Map. */
+const STATEMENT_CACHE_LIMIT = 64;
+
 const toNumber = (value: number | bigint): number =>
   typeof value === 'bigint' ? Number(value) : value;
 
@@ -40,6 +50,8 @@ export const openSqliteClient = (path: string): SqliteClient => {
   const db = new DatabaseSync(path, { enableForeignKeyConstraints: true, timeout: 5000 });
 
   db.exec('PRAGMA journal_mode = WAL');
+  // Стандарт для WAL: fsync на checkpoint, а не на кожен COMMIT (прибирає основний боттлнек S2).
+  db.exec('PRAGMA synchronous = NORMAL');
   db.exec('PRAGMA busy_timeout = 5000');
   migrate(db, 'schema');
 
@@ -51,26 +63,47 @@ export const openSqliteClient = (path: string): SqliteClient => {
 
   let queries = 0;
   const bind = (query: Sql): SqlInput[] => query.values as SqlInput[];
+  const statementCache = new Map<string, CachedStatement>();
+
+  const getStatement = (query: Sql): CachedStatement => {
+    const cached = statementCache.get(query.sql);
+    if (cached !== undefined) {
+      statementCache.delete(query.sql);
+      statementCache.set(query.sql, cached);
+      return cached;
+    }
+
+    const entry: CachedStatement = {
+      statement: db.prepare(query.sql),
+      description: describe(query),
+    };
+    statementCache.set(query.sql, entry);
+    if (statementCache.size > STATEMENT_CACHE_LIMIT) {
+      const oldest = statementCache.keys().next().value;
+      if (oldest !== undefined) statementCache.delete(oldest);
+    }
+    return entry;
+  };
 
   return {
     all: <T>(query: Sql): T[] => {
       queries += 1;
-      const rows = db.prepare(query.sql).all(...bind(query)) as unknown as T[];
-      getLogger().debug({ op: 'all', rows: rows.length, sql: describe(query) }, 'db rows read');
+      const { statement, description } = getStatement(query);
+      const rows = statement.all(...bind(query)) as unknown as T[];
+      getLogger().debug({ op: 'all', rows: rows.length, sql: description }, 'db rows read');
       return rows;
     },
     get: <T>(query: Sql): T | undefined => {
       queries += 1;
-      const row = db.prepare(query.sql).get(...bind(query)) as unknown as T | undefined;
-      getLogger().debug(
-        { op: 'get', found: row !== undefined, sql: describe(query) },
-        'db row read',
-      );
+      const { statement, description } = getStatement(query);
+      const row = statement.get(...bind(query)) as unknown as T | undefined;
+      getLogger().debug({ op: 'get', found: row !== undefined, sql: description }, 'db row read');
       return row;
     },
     run: (query: Sql) => {
       queries += 1;
-      const result = db.prepare(query.sql).run(...bind(query));
+      const { statement, description } = getStatement(query);
+      const result = statement.run(...bind(query));
       const row = {
         changes: toNumber(result.changes),
         lastInsertRowid: toNumber(result.lastInsertRowid),
@@ -80,7 +113,7 @@ export const openSqliteClient = (path: string): SqliteClient => {
           op: 'run',
           changes: row.changes,
           lastInsertRowid: row.lastInsertRowid,
-          sql: describe(query),
+          sql: description,
         },
         'db statement executed',
       );
@@ -105,6 +138,7 @@ export const openSqliteClient = (path: string): SqliteClient => {
     },
     queryCount: (): number => queries,
     close: (): void => {
+      statementCache.clear();
       db.close();
     },
   };

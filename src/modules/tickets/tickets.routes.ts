@@ -3,10 +3,15 @@
  * Актор береться із заголовка `X-User-Id`; ключ ідемпотентності — з `Idempotency-Key`.
  */
 
+import type {
+  CreateTicketCommand,
+  TicketFilter,
+  TicketsService,
+  TicketStatus,
+} from '@task-tracker/tickets';
 import type { FastifyPluginCallback } from 'fastify';
 
 import { requireActorId } from '../../core/actor.js';
-import type { TicketStatus } from '../../core/domain.js';
 import {
   createCommentSchema,
   createTicketSchema,
@@ -16,8 +21,6 @@ import {
   updateTicketAssigneeSchema,
   updateTicketStatusSchema,
 } from './tickets.schema.js';
-import type { TicketsService } from './tickets.service.js';
-import type { CreateTicketCommand, TicketFilter } from './tickets.types.js';
 
 export type TicketsRoutesOptions = {
   readonly service: TicketsService;

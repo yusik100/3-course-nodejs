@@ -17,7 +17,14 @@ SHA задеплоєного коміта, один глобальний обр�
 [`0002-async-local-storage-for-request-context`](docs/decisions/0002-async-local-storage-for-request-context.md),
 [`0003-raw-sql-with-sql-template-tag`](docs/decisions/0003-raw-sql-with-sql-template-tag.md),
 [`0004-ci-cd-and-hosting`](docs/decisions/0004-ci-cd-and-hosting.md),
-[`0005-migration-strategy`](docs/decisions/0005-migration-strategy.md).
+[`0005-migration-strategy`](docs/decisions/0005-migration-strategy.md),
+[`0006-tickets-library-boundary-and-di`](docs/decisions/0006-tickets-library-boundary-and-di.md).
+
+Бізнес-правила Tickets винесено в локальну workspace-бібліотеку [`@task-tracker/tickets`](packages/tickets)
+(`packages/tickets`, ADR-0006): сервіс, доменні типи, порти (`TicketsRepository`, `UsersDirectory`, `Logger`)
+і доменні помилки без HTTP-статусів. Адаптери (`memory`/`sqlite`), роути, схеми й мапер помилок у `AppError`
+лишилися в `src/modules/tickets/`; пакет споживається через строгий `exports` (`dist/index.js` +
+`dist/index.d.ts`).
 
 ## Ендпоінти
 
@@ -86,6 +93,7 @@ SHA задеплоєного коміта, один глобальний обр�
 - **Runtime:** Node.js 24+ (ESM) — `engines: ">=24.13.0"`
 - **Фреймворк:** Fastify
 - **Мова:** TypeScript
+- **Workspace-бібліотека:** `@task-tracker/tickets` (`packages/tickets`, npm workspaces; збірка — `npm run build:packages` або `npm run build`)
 - **База даних:** SQLite через вбудований `node:sqlite` (у Node 24 — ще experimental, очікується `ExperimentalWarning`; див. ADR-0001, `docs/decisions/`)
 - **SQL:** сирий SQL через `sql-template-tag` (0 транзитивних залежностей; ADR-0003)
 - **Тести:** `node:test` + `tsx`; `unit/` (сервіси на фейках), `integration/` (репозиторії та файловий SQLite), `e2e/` (реальний HTTP + `fetch()`)
@@ -123,13 +131,16 @@ SHA задеплоєного коміта, один глобальний обр�
    npm start
    ```
 
-   `npm run build` компілює `src/` у `dist/` і **рекурсивно копіює `src/db/migrations/` у `dist/db/migrations/`**:
-   `tsc` не переносить не-TS файли, а без міграцій `npm start` не зможе ініціалізувати БД.
+   `npm run build` спершу збирає workspace-пакет `@task-tracker/tickets` у `packages/tickets/dist`
+   (`npm run build:packages`), а потім компілює `src/` у `dist/` і **рекурсивно копіює
+   `src/db/migrations/` у `dist/db/migrations/`**: `tsc` не переносить не-TS файли, а без міграцій
+   `npm start` не зможе ініціалізувати БД. Корінь імпортує пакет за іменем через `exports`, тому `lint`,
+   `typecheck`, `smoke`, тести, `coverage` і `dev` також спершу збирають пакет (`build:packages`).
 
 ### Команди для якості коду
 
 Git-хуки перевіряють код автоматично: перед комітом для змінених файлів запускаються ESLint і Prettier, перед
-пушем — smoke, unit-тести, typecheck і build. Ті самі перевірки можна запустити вручну: `npm run smoke`,
+пушем — build, smoke, unit-тести і typecheck. Ті самі перевірки можна запустити вручну: `npm run smoke`,
 `npm run test:unit`, `npm run lint`, `npm run lint:fix`, `npm run format`, `npm run format:check`,
 `npm run typecheck` (або `make smoke`, `make lint`, `make format`, `make typecheck`).
 
@@ -137,6 +148,24 @@ Git-хуки перевіряють код автоматично: перед к
 `unit/` (бізнес-правила на ручних фейках), `integration/` (репозиторії та `src/db/**` на реальному файловому SQLite
 у тимчасовій теці) і `e2e/` (реальний HTTP-сервер на `port: 0` + `fetch()`). Покриття гілок — `npm run coverage` /
 `make coverage`; мутаційне тестування — `npm run mutation` / `make mutation` (Stryker, звіт у `reports/mutation/`).
+
+### Бенчмарк і профілювання
+
+Вимірювання виконуються на реальному `node dist/index.js` і окремій bench-БД (20 000 tickets, ~60 000 comments,
+8 users, ~1 000 idempotency keys), яка детерміновано генерується під `reports/perf/` (gitignored) і не чіпає
+`task-tracker.db`, `db:seed` чи старт застосунку:
+
+| Команда                 | Що робить                                                                                                                                                                                                                   |
+| ----------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `make load`             | S1 (читання) / S2 (конкурентний запис) / S3 (змішаний + `/health`), 3 повтори min/median/max; RPS, p50/p95/p99, CPU/ELU, Event Loop lag, RAM; `info` + контрольний `silent`; звіт у `reports/perf/load-report.md` і `.json` |
+| `make profile`          | CPU-профіль сервера під навантаженням (`node --cpu-prof`) у `reports/perf/profiles/*.cpuprofile`; звіт `profile-report.md` / `.json`                                                                                        |
+| `npm run bench:explain` | `EXPLAIN QUERY PLAN` + row counts до/після `migrate:indexes` на копії bench-БД (`reports/perf/explain.md` / `.json`)                                                                                                        |
+| `npm run bench:seed`    | перегенерувати шаблон bench-БД вручну                                                                                                                                                                                       |
+
+`make load` і `make profile` самі збирають `dist` і створюють шаблон bench-БД за потреби. Налаштування —
+змінні `BENCH_REPEATS`, `BENCH_DURATION_MS`, `BENCH_WARMUP_MS`, `BENCH_CONCURRENCY`, `BENCH_HEALTH_INTERVAL_MS`,
+`BENCH_LOG_LEVEL`; для профілю — `BENCH_SCENARIO=S1|S2|S3`, `BENCH_PROFILE_DURATION_MS`. Baseline-цифри й
+висновки зафіксовані в [ADR-0006](docs/decisions/0006-tickets-library-boundary-and-di.md).
 
 ### Міграції БД
 
@@ -173,9 +202,10 @@ Persistent disk не використовується, тому БД на сте
 ### CI/CD
 
 - **`CI`** ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) — на `pull_request` і `push` у `main`: `npm ci`,
-  `npm run format:check`, `lint`, `typecheck`, `build`, `npm test` (unit + integration + e2e) і `commitlint` на
-  діапазоні комітів PR (`base.sha..head.sha`). Job `ci` — обов'язковий status check у ruleset на `main`, тому мердж
-  без зеленого прогону неможливий, а прямі пуші в `main` заборонені.
+  `npm run build`, `npm run format:check`, `lint`, `typecheck`, `npm test` (unit + integration + e2e) і `commitlint`
+  на діапазоні комітів PR (`base.sha..head.sha`). Build іде першим, бо `dist/` workspace-пакета
+  `@task-tracker/tickets` потрібен для typecheck/lint/тестів. Job `ci` — обов'язковий status check у ruleset на
+  `main`, тому мердж без зеленого прогону неможливий, а прямі пуші в `main` заборонені.
 - **`Deploy`** ([`.github/workflows/deploy.yml`](.github/workflows/deploy.yml)) — після успішного `CI` на `main`
   викликає секретний Render deploy hook (`RENDER_DEPLOY_HOOK_URL` у Secrets) і чекає, доки стейдж почне віддавати
   SHA цього коміта через `GET /version`. Ні SSH, ні доступів до БД у CI немає.

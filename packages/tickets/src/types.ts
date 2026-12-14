@@ -1,8 +1,15 @@
 /**
- * Доменні типи модуля Tickets (docs/er-diagram.md, spec-02 §7–§8).
+ * Доменні типи бібліотеки Tickets (spec-05, §6; ADR-0006).
+ *
+ * Самодостатні: пакет не імпортує `src/**` застосунку. Літеральні значення роль/статусів/пріоритетів
+ * структурно збігаються з `src/core/domain.ts` і CHECK-констрейнтами схеми.
  */
 
-import type { Role, TicketPriority, TicketStatus } from '../../core/domain.js';
+export type Role = 'client' | 'agent' | 'admin';
+
+export type TicketStatus = 'new' | 'in_progress' | 'resolved';
+
+export type TicketPriority = 'low' | 'normal' | 'high';
 
 export type Ticket = {
   readonly id: number;
@@ -77,14 +84,3 @@ export type IdempotentTicketResult =
   | { readonly kind: 'created'; readonly ticket: Ticket }
   | { readonly kind: 'replayed'; readonly ticket: Ticket }
   | { readonly kind: 'key-reused' };
-
-/** Структурний порт до модуля Users: Tickets не імпортує його файли (spec-01, DoD). */
-export type DirectoryUser = {
-  readonly id: number;
-  readonly role: Role;
-  readonly displayName: string;
-};
-
-export type UsersDirectory = {
-  readonly findById: (id: number) => DirectoryUser | undefined;
-};

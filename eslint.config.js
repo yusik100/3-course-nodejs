@@ -8,7 +8,7 @@ export default tseslint.config(
   /* Шляхи, які ESLint не перевіряє                                      */
   /* ------------------------------------------------------------------ */
   {
-    ignores: ['node_modules/**', 'dist/**', 'coverage/**', '.husky/**'],
+    ignores: ['node_modules/**', 'dist/**', 'packages/*/dist/**', 'coverage/**', '.husky/**'],
   },
 
   /* ------------------------------------------------------------------ */

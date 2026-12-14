@@ -3,10 +3,10 @@
  * Життєвий цикл задач і коментарі; з модулем Users — лише через `id` та структурний `UsersDirectory`.
  */
 
+import type { TicketsService } from '@task-tracker/tickets';
 import type { FastifyPluginCallback } from 'fastify';
 
 import { ticketsRoutes } from './tickets.routes.js';
-import type { TicketsService } from './tickets.service.js';
 
 export type TicketsModuleOptions = {
   readonly service: TicketsService;

@@ -1,30 +1,29 @@
 /**
- * Бізнес-правила Tickets (spec-02 §7–§8): переходи статусів, роль виконавця, ідемпотентність, 404/403/409.
- * SQL і Fastify тут відсутні; помилки — кастомні класи з `core/errors.ts`.
+ * Бізнес-правила Tickets (spec-05, §6; ADR-0006): переходи статусів, роль виконавця, ідемпотентність,
+ * 404/403/409. Бібліотека не знає про HTTP-фреймворк, драйвер БД і request-context-сховище: усі залежності
+ * (`tickets`, `users`, `logger`) приходять явно через фабрику, а помилки — власні доменні класи без
+ * HTTP-статусів. `node:crypto` лишається тут свідомо (вбудований модуль Node, без залежностей).
  */
 
 import { createHash } from 'node:crypto';
 
-import type { TicketStatus } from '../../core/domain.js';
-import { getLogger } from '../../core/context.js';
 import {
-  ConflictError,
-  ForbiddenError,
-  NotFoundError,
-  UnauthorizedError,
-  ValidationError,
-} from '../../core/errors.js';
-import type { TicketsRepository } from './tickets.repository.js';
+  TicketsConflictError,
+  TicketsForbiddenError,
+  TicketsNotFoundError,
+  TicketsUnauthorizedError,
+  TicketsValidationError,
+} from './errors.js';
+import type { DirectoryUser, Logger, TicketsRepository, UsersDirectory } from './ports.js';
 import type {
   CreateTicketCommand,
-  DirectoryUser,
   Ticket,
   TicketComment,
   TicketDetails,
   TicketFilter,
   TicketListItem,
-  UsersDirectory,
-} from './tickets.types.js';
+  TicketStatus,
+} from './types.js';
 
 /** spec-01: `new → in_progress → resolved`, reopen `resolved → in_progress`; інші переходи → 409. */
 const ALLOWED_TRANSITIONS: Record<TicketStatus, readonly TicketStatus[]> = {
@@ -36,6 +35,7 @@ const ALLOWED_TRANSITIONS: Record<TicketStatus, readonly TicketStatus[]> = {
 export type TicketsServiceDeps = {
   readonly tickets: TicketsRepository;
   readonly users: UsersDirectory;
+  readonly logger: Logger;
 };
 
 export type CreateTicketResult = {
@@ -60,17 +60,22 @@ export type TicketsService = {
 const hashRequest = (title: string, description: string | null, priority: string): string =>
   createHash('sha256').update(JSON.stringify({ title, description, priority })).digest('hex');
 
-export const createTicketsService = ({ tickets, users }: TicketsServiceDeps): TicketsService => {
+export const createTicketsService = ({
+  tickets,
+  users,
+  logger,
+}: TicketsServiceDeps): TicketsService => {
   const requireActor = (actorId: number): DirectoryUser => {
     const actor = users.findById(actorId);
-    if (actor === undefined)
-      throw new UnauthorizedError(`Actor ${actorId} not found`, { id: actorId });
+    if (actor === undefined) {
+      throw new TicketsUnauthorizedError(`Actor ${actorId} not found`, { id: actorId });
+    }
     return actor;
   };
 
   const requireTicket = (id: number): Ticket => {
     const ticket = tickets.findById(id);
-    if (ticket === undefined) throw new NotFoundError(`Ticket ${id} not found`, { id });
+    if (ticket === undefined) throw new TicketsNotFoundError(`Ticket ${id} not found`, { id });
     return ticket;
   };
 
@@ -80,7 +85,6 @@ export const createTicketsService = ({ tickets, users }: TicketsServiceDeps): Ti
       command: CreateTicketCommand,
       idempotencyKey: string,
     ): CreateTicketResult => {
-      const logger = getLogger();
       requireActor(actorId);
 
       const title = command.title.trim();
@@ -102,7 +106,7 @@ export const createTicketsService = ({ tickets, users }: TicketsServiceDeps): Ti
           { actorId, idempotencyKey },
           'ticket creation rejected: idempotency key reused with another body',
         );
-        throw new ConflictError(
+        throw new TicketsConflictError(
           'IDEMPOTENCY_KEY_REUSED',
           'Idempotency-Key was already used with a different request body',
           { key: idempotencyKey },
@@ -124,11 +128,10 @@ export const createTicketsService = ({ tickets, users }: TicketsServiceDeps): Ti
     },
 
     get: (id: number): TicketDetails => {
-      const logger = getLogger();
       const ticket = tickets.findWithAuthors(id);
       if (ticket === undefined) {
         logger.warn({ ticketId: id }, 'ticket lookup failed: not found');
-        throw new NotFoundError(`Ticket ${id} not found`, { id });
+        throw new TicketsNotFoundError(`Ticket ${id} not found`, { id });
       }
 
       const comments = tickets.listComments(id);
@@ -139,29 +142,41 @@ export const createTicketsService = ({ tickets, users }: TicketsServiceDeps): Ti
     list: (filter: TicketFilter): TicketListItem[] => {
       const items = tickets.listWithAuthors(filter);
       const counts = tickets.countComments(items.map((item) => item.id));
-      getLogger().debug(
+      logger.debug(
         { count: items.length, status: filter.status, assigneeId: filter.assigneeId },
         'tickets listed',
       );
-      return items.map((item) => ({ ...item, commentsCount: counts.get(item.id) ?? 0 }));
+      return items.map((item) => ({
+        id: item.id,
+        title: item.title,
+        description: item.description,
+        status: item.status,
+        priority: item.priority,
+        reporterId: item.reporterId,
+        assigneeId: item.assigneeId,
+        createdAt: item.createdAt,
+        updatedAt: item.updatedAt,
+        reporter: item.reporter,
+        assignee: item.assignee,
+        commentsCount: counts.get(item.id) ?? 0,
+      }));
     },
 
     listComments: (ticketId: number): readonly TicketComment[] => {
       requireTicket(ticketId);
       const comments = tickets.listComments(ticketId);
-      getLogger().debug({ ticketId, count: comments.length }, 'ticket comments listed');
+      logger.debug({ ticketId, count: comments.length }, 'ticket comments listed');
       return comments;
     },
 
     addComment: (actorId: number, ticketId: number, body: string): TicketComment => {
-      const logger = getLogger();
       requireActor(actorId);
       requireTicket(ticketId);
 
       const text = body.trim();
       if (text.length === 0) {
         logger.warn({ actorId, ticketId }, 'comment creation rejected: empty body');
-        throw new ValidationError('Comment body must not be empty');
+        throw new TicketsValidationError('Comment body must not be empty');
       }
 
       const comment = tickets.addComment({ ticketId, authorId: actorId, body: text });
@@ -170,14 +185,13 @@ export const createTicketsService = ({ tickets, users }: TicketsServiceDeps): Ti
     },
 
     changeStatus: (id: number, status: TicketStatus): Ticket => {
-      const logger = getLogger();
       const current = requireTicket(id);
       if (!ALLOWED_TRANSITIONS[current.status].includes(status)) {
         logger.warn(
           { ticketId: id, from: current.status, to: status },
           'ticket status change rejected: invalid transition',
         );
-        throw new ConflictError(
+        throw new TicketsConflictError(
           'INVALID_STATUS_TRANSITION',
           `Cannot change status from "${current.status}" to "${status}"`,
           { from: current.status, to: status },
@@ -187,7 +201,7 @@ export const createTicketsService = ({ tickets, users }: TicketsServiceDeps): Ti
       const updated = tickets.updateStatus(id, status);
       if (updated === undefined) {
         logger.warn({ ticketId: id, to: status }, 'ticket status change failed: ticket not found');
-        throw new NotFoundError(`Ticket ${id} not found`, { id });
+        throw new TicketsNotFoundError(`Ticket ${id} not found`, { id });
       }
 
       logger.info({ ticketId: id, from: current.status, to: status }, 'ticket status changed');
@@ -195,14 +209,16 @@ export const createTicketsService = ({ tickets, users }: TicketsServiceDeps): Ti
     },
 
     assign: (actorId: number, id: number, assigneeId: number | null): Ticket => {
-      const logger = getLogger();
       const actor = requireActor(actorId);
       if (actor.role !== 'agent') {
         logger.warn(
           { actorId, role: actor.role, ticketId: id },
           'ticket assignment rejected: actor is not an agent',
         );
-        throw new ForbiddenError('Only agents can assign tickets', { actorId, role: actor.role });
+        throw new TicketsForbiddenError('Only agents can assign tickets', {
+          actorId,
+          role: actor.role,
+        });
       }
       requireTicket(id);
 
@@ -213,23 +229,27 @@ export const createTicketsService = ({ tickets, users }: TicketsServiceDeps): Ti
             { actorId, ticketId: id, assigneeId },
             'ticket assignment rejected: assignee not found',
           );
-          throw new NotFoundError(`User ${assigneeId} not found`, { id: assigneeId });
+          throw new TicketsNotFoundError(`User ${assigneeId} not found`, { id: assigneeId });
         }
         if (assignee.role !== 'agent') {
           logger.warn(
             { actorId, ticketId: id, assigneeId },
             'ticket assignment rejected: assignee is not an agent',
           );
-          throw new ConflictError('ASSIGNEE_NOT_AGENT', `User ${assigneeId} is not an agent`, {
-            id: assigneeId,
-          });
+          throw new TicketsConflictError(
+            'ASSIGNEE_NOT_AGENT',
+            `User ${assigneeId} is not an agent`,
+            {
+              id: assigneeId,
+            },
+          );
         }
       }
 
       const updated = tickets.updateAssignee(id, assigneeId);
       if (updated === undefined) {
         logger.warn({ ticketId: id, assigneeId }, 'ticket assignment failed: ticket not found');
-        throw new NotFoundError(`Ticket ${id} not found`, { id });
+        throw new TicketsNotFoundError(`Ticket ${id} not found`, { id });
       }
 
       logger.info({ ticketId: id, assigneeId, actorId }, 'ticket assignee changed');

@@ -2,9 +2,12 @@
  * Ручні фейки для unit-тестів (spec-03, §2): без mock-фреймворків.
  */
 
-import type { AppLogger, AppLogFields } from '../../src/core/context.js';
-import type { TicketsRepository } from '../../src/modules/tickets/tickets.repository.js';
-import type { DirectoryUser, UsersDirectory } from '../../src/modules/tickets/tickets.types.js';
+import type {
+  DirectoryUser,
+  TicketsRepository,
+  UsersDirectory,
+} from '../../packages/tickets/src/index.js';
+import type { AppLogFields, AppLogger } from '../../src/core/context.js';
 
 export const createFakeUsersDirectory = (users: readonly DirectoryUser[] = []): UsersDirectory => ({
   findById: (id: number): DirectoryUser | undefined => users.find((user) => user.id === id),
