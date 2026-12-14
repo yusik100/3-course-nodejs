@@ -2,8 +2,10 @@
  * SQLite-реалізація порту Tickets (spec-02 §3, §8, §10; ADR-0003).
  *
  * - автори тикета — `JOIN users AS reporter` + `LEFT JOIN users AS assignee`, один запит на список;
- * - коментарі для списку — окремий запит `WHERE ticket_id IN (...)`, тобто рівно 2 запити (не N+1);
- * - ключ ідемпотентності й тикет пишуться однією транзакцією.
+ * - коментарі для списку — окремий запит: `WHERE ticket_id IN (...)` для малих списків і фіксований
+ *   `GROUP BY ticket_id` по covering-індексу для великих, тобто рівно 2 запити (не N+1);
+ * - ключ ідемпотентності й тикет пишуться однією транзакцією; replay перевіряється звичайним SELECT до
+ *   `BEGIN IMMEDIATE`, щоб не брати ексклюзивний write-lock.
  */
 
 import type {
@@ -63,8 +65,17 @@ export const mapTicketRow = (row: TicketRow): Ticket => ({
 
 const toAuthor = (id: number, displayName: string): Author => ({ id, displayName });
 
+/** Одно-прохідний мапінг без проміжного `Ticket` і spread-копіювання (розвантажує GC у S1/S3). */
 export const mapTicketWithAuthors = (row: TicketWithAuthorsRow): TicketWithAuthors => ({
-  ...mapTicketRow(row),
+  id: row.id,
+  title: row.title,
+  description: row.description,
+  status: row.status,
+  priority: row.priority,
+  reporterId: row.reporter_id,
+  assigneeId: row.assignee_id,
+  createdAt: row.created_at,
+  updatedAt: row.updated_at,
   reporter: toAuthor(row.reporter_id, row.reporter_display_name),
   assignee:
     row.assignee_id === null ? null : toAuthor(row.assignee_id, row.assignee_display_name ?? ''),
@@ -87,6 +98,15 @@ type CountRow = {
   readonly ticket_id: number;
   readonly total: number;
 };
+
+/** До цієї межі біндимо `IN (...)`, вище — фіксований запит по covering-індексу (без 60 KB SQL і ліміту 32 766 змінних). */
+const COUNT_COMMENTS_IN_LIST_LIMIT = 256;
+
+const COUNT_COMMENTS_FIXED = sql`
+  SELECT ticket_id, COUNT(*) AS total
+  FROM ticket_comments
+  GROUP BY ticket_id
+`;
 
 const TICKET_SELECT = sql`
   SELECT
@@ -120,6 +140,24 @@ const insertTicket = (client: SqliteClient, input: NewTicket): Ticket => {
   return mapTicketRow(row);
 };
 
+/** Спільна перевірка ключа ідемпотентності: `undefined` — ключа немає, можна створювати тикет. */
+const readIdempotencyResult = (
+  client: SqliteClient,
+  input: CreateTicketIdempotentInput,
+): IdempotentTicketResult | undefined => {
+  const existing = client.get<IdempotencyRow>(sql`
+    SELECT request_hash, response_json
+    FROM idempotency_keys
+    WHERE key = ${input.key} AND user_id = ${input.userId}
+  `);
+
+  if (existing === undefined) return undefined;
+  if (existing.request_hash !== input.requestHash) return { kind: 'key-reused' } as const;
+
+  const parsed: unknown = JSON.parse(existing.response_json);
+  return { kind: 'replayed', ticket: parsed as Ticket } as const;
+};
+
 export const createSqliteTicketsRepository = (client: SqliteClient): TicketsRepository => ({
   create: (input: NewTicket): Ticket =>
     withRetry(() => client.transaction(() => insertTicket(client, input))),
@@ -148,6 +186,16 @@ export const createSqliteTicketsRepository = (client: SqliteClient): TicketsRepo
   countComments: (ticketIds: readonly number[]): ReadonlyMap<number, number> => {
     if (ticketIds.length === 0) return new Map<number, number>();
 
+    if (ticketIds.length > COUNT_COMMENTS_IN_LIST_LIMIT) {
+      const rows = client.all<CountRow>(COUNT_COMMENTS_FIXED);
+      const requested = new Set(ticketIds);
+      const counts = new Map<number, number>();
+      for (const row of rows) {
+        if (requested.has(row.ticket_id)) counts.set(row.ticket_id, row.total);
+      }
+      return counts;
+    }
+
     const rows = client.all<CountRow>(sql`
       SELECT ticket_id, COUNT(*) AS total
       FROM ticket_comments
@@ -155,7 +203,9 @@ export const createSqliteTicketsRepository = (client: SqliteClient): TicketsRepo
       GROUP BY ticket_id
     `);
 
-    return new Map(rows.map((row) => [row.ticket_id, row.total]));
+    const counts = new Map<number, number>();
+    for (const row of rows) counts.set(row.ticket_id, row.total);
+    return counts;
   },
 
   listComments: (ticketId: number): TicketComment[] =>
@@ -201,20 +251,16 @@ export const createSqliteTicketsRepository = (client: SqliteClient): TicketsRepo
       }),
     ),
 
-  createTicketIdempotent: (input: CreateTicketIdempotentInput): IdempotentTicketResult =>
-    withRetry(() =>
-      client.transaction(() => {
-        const existing = client.get<IdempotencyRow>(sql`
-          SELECT request_hash, response_json
-          FROM idempotency_keys
-          WHERE key = ${input.key} AND user_id = ${input.userId}
-        `);
+  createTicketIdempotent: (input: CreateTicketIdempotentInput): IdempotentTicketResult => {
+    // Звичайний SELECT до BEGIN IMMEDIATE: replay і key-reused не беруть ексклюзивний write-lock.
+    const existing = readIdempotencyResult(client, input);
+    if (existing !== undefined) return existing;
 
-        if (existing !== undefined) {
-          if (existing.request_hash !== input.requestHash) return { kind: 'key-reused' } as const;
-          const parsed: unknown = JSON.parse(existing.response_json);
-          return { kind: 'replayed', ticket: parsed as Ticket } as const;
-        }
+    return withRetry(() =>
+      client.transaction(() => {
+        // Повторна перевірка вже під write-lock: між SELECT і транзакцією ключ міг з'явитися (гонка).
+        const raced = readIdempotencyResult(client, input);
+        if (raced !== undefined) return raced;
 
         const ticket = insertTicket(client, input.ticket);
         client.run(sql`
@@ -227,5 +273,6 @@ export const createSqliteTicketsRepository = (client: SqliteClient): TicketsRepo
 
         return { kind: 'created', ticket } as const;
       }),
-    ),
+    );
+  },
 });

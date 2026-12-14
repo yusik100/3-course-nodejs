@@ -146,7 +146,20 @@ export const createTicketsService = ({
         { count: items.length, status: filter.status, assigneeId: filter.assigneeId },
         'tickets listed',
       );
-      return items.map((item) => ({ ...item, commentsCount: counts.get(item.id) ?? 0 }));
+      return items.map((item) => ({
+        id: item.id,
+        title: item.title,
+        description: item.description,
+        status: item.status,
+        priority: item.priority,
+        reporterId: item.reporterId,
+        assigneeId: item.assigneeId,
+        createdAt: item.createdAt,
+        updatedAt: item.updatedAt,
+        reporter: item.reporter,
+        assignee: item.assignee,
+        commentsCount: counts.get(item.id) ?? 0,
+      }));
     },
 
     listComments: (ticketId: number): readonly TicketComment[] => {
